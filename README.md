@@ -17,19 +17,22 @@ CliniRotina_Backend/
 ├── app/
 │   ├── main.py                 # App FastAPI, CORS, rotas
 │   ├── dependencies.py         # Autenticação, autorização, usuário atual
-│   ├── models/                 # Modelos Pydantic/SQLAlchemy
+│   ├── config.py               # Configurações (Settings via .env)
 │   ├── routers/                # Endpoints da API
-│   │   ├── auth.py             # Login / registro
+│   │   ├── auth.py             # Login / registro / me
 │   │   ├── medicamento.py      # CRUD de medicamentos
 │   │   ├── consultas.py        # CRUD de compromissos médicos
 │   │   ├── vinculo.py          # Vínculos cuidador–idoso
-│   │   ├── optimization.py     # Otimização de rotinas
+│   │   ├── optimization.py     # Otimização de rotinas + benchmark
 │   │   └── paralelismo.py      # Benchmarks CPU e I/O concorrente
 │   ├── services/               # Lógica de negócio e clientes
 │   │   ├── supabase_client.py  # Cliente Supabase singleton
 │   │   ├── medicamento.py
-│   │   └── compromisso.py
-│   └── schemas/                # Schemas de request/response
+│   │   ├── compromisso.py
+│   │   ├── auth.py
+│   │   ├── vinculo.py
+│   │   └── optimization.py
+│   └── schemas/                # Schemas Pydantic de request/response
 ├── requirements.txt            # Dependências Python
 ├── vercel.json                 # Configuração de deploy na Vercel
 └── .env                        # Variáveis de ambiente (não versionado)
@@ -48,8 +51,7 @@ source venv/bin/activate   # Linux/macOS
 # 2. Instalar dependências
 pip install -r requirements.txt
 
-# 3. Configurar variáveis de ambiente (copiar .env.example → .env e preencher)
-cp .env.example .env
+# 3. Configurar variáveis de ambiente (crie um arquivo .env com as variáveis abaixo)
 
 # 4. Subir o servidor
 uvicorn app.main:app --reload
@@ -67,11 +69,11 @@ uvicorn app.main:app --reload
 | `SUPABASE_KEY` | Sim | Chave `anon` ou `service_role` do Supabase |
 | `JWT_SECRET` | Sim | Segredo para assinar tokens JWT |
 | `JWT_ALGORITHM` | Não | Algoritmo JWT (padrão: `HS256`) |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | Não | Expiração do access token (padrão: `30`) |
+| `JWT_EXPIRE_HOURS` | Não | Expiração do access token em horas (padrão: `24`) |
 | `FRONTEND_URL` | Não | Origens CORS extras (separadas por vírgula) |
 | `VERCEL` | Não | Detectado automaticamente na Vercel (`"1"` ou ausente) |
 
-> **Nunca** commite o arquivo `.env`. Use `.env.example` como modelo.
+> **Nunca** commite o arquivo `.env`.
 
 ---
 
@@ -79,12 +81,12 @@ uvicorn app.main:app --reload
 
 | Módulo | Prefixo | Principais endpoints |
 |--------|---------|---------------------|
-| **Auth** | `/auth` | `POST /login`, `POST /register` |
-| **Medicamentos** | `/medicamentos` | `GET`, `POST`, `PUT /{id}`, `DELETE /{id}` |
-| **Consultas** | `/consultas` | `GET`, `POST`, `PUT /{id}`, `DELETE /{id}` |
-| **Vínculos** | `/vinculos` | `GET`, `POST`, `DELETE /{id}` |
-| **Otimização** | `/optimization` | Endpoints de otimização de rotinas |
-| **Paralelismo** | `/paralelismo` | Ver seção dedicada abaixo |
+| **Auth** | `/auth` | `POST /register`, `POST /login`, `GET /me` |
+| **Medicamentos** | `/medicamentos` | `POST`, `GET`, `GET /{id}`, `PUT /{id}`, `DELETE /{id}` |
+| **Consultas** | `/consultas` | `POST`, `GET`, `GET /{id}`, `PUT /{id}`, `DELETE /{id}` |
+| **Vínculos** | `/vinculos` | `POST`, `GET`, `DELETE /{id}` |
+| **Otimização** | `/optimization` | `POST /suggest`, `POST /benchmark` |
+| **Paralelismo** | `/paralelismo` | `GET /benchmark-adesao`, `GET /dashboard-concorrente/{id_idoso}` |
 | **Raiz/Saúde** | `/` | `GET /`, `GET /health` |
 
 Todas as rotas (exceto `/auth/*` e `/health`) exigem **Bearer token** JWT no header `Authorization`.
@@ -125,6 +127,8 @@ Compara execução **sequencial** vs **paralela** de uma carga CPU-intensiva: de
 }
 ```
 
+> **Legenda:** valores ilustrativos.
+
 | Campo | Significado |
 |-------|-------------|
 | `tempo_sequencial_ms` | Tempo da execução baseline (1 núcleo) |
@@ -139,7 +143,7 @@ Compara execução **sequencial** vs **paralela** de uma carga CPU-intensiva: de
 | `resultados_identicos` | **Sempre deve ser `true`** — garante correção do paralelismo |
 
 **Por que o speedup na Vercel é menor?**  
-Ambientes serverless (Vercel) expõem **poucos núcleos (1–2)** e não garantem CPU dedicada. O speedup de CPU-bound tende a **~1x** — isso é **esperado e honesto**; **nunca** fabricamos números.
+Medições reais: no PC local (4 núcleos) speedup de **2,21x**; na Vercel (2 núcleos disponíveis) speedup de **1,19x**; em ambos os casos os resultados são idênticos ao sequencial (`resultados_identicos: true`). Ambientes serverless expõem poucos núcleos e não garantem CPU dedicada; o speedup de CPU-bound tende a ser modesto.
 
 **Por que o resultado precisa ser idêntico?**  
 O paralelismo divide o loop externo (cada worker pega um range de `i`), mas o loop interno **compara `i` com todos `j > i` até o final**. Isso cobre exatamente os mesmos pares `(i, j)` que o sequencial, só distribuído. Se `resultados_identicos` for `false`, há bug na divisão de trabalho.
@@ -171,7 +175,7 @@ Busca 4 tabelas do Supabase para um idoso: **medicamento**, **horario_rotina**, 
 }
 ```
 
-> **I/O-bound garante speedup real em qualquer ambiente** (inclusive Vercel), pois o gargalo é latência de rede, não CPU.
+> **Legenda:** valores ilustrativos. A concorrência de I/O tende a trazer ganho porque o gargalo é a latência de rede; <!-- preencher com a medição na Vercel -->.
 
 ---
 
@@ -179,7 +183,7 @@ Busca 4 tabelas do Supabase para um idoso: **medicamento**, **horario_rotina**, 
 
 O projeto já está configurado para deploy via `@vercel/python`:
 
-**`vercel.json`**
+**`vercel.json` (real do repositório)**
 ```json
 {
   "builds": [{ "src": "app/main.py", "use": "@vercel/python" }],
@@ -187,19 +191,18 @@ O projeto já está configurado para deploy via `@vercel/python`:
 }
 ```
 
-- `maxDuration: 30` (segundos) já configurado para permitir benchmarks.
 - Variáveis de ambiente devem ser definidas no painel da Vercel (Settings → Environment Variables).
-- CORS já permite `allow_origins=["*"]` (desenvolvimento) + `FRONTEND_URL` opcional.
+- CORS no `main.py`: `allow_origins=["*"]` (desenvolvimento) + `FRONTEND_URL` opcional para origens extras.
 
 ---
 
 ## 👥 Equipe
 
-- **Arthur Belo** — *Desenvolvedor*
-- **Bruno Lourenço** — *Desenvolvedor*
-- **Jean Ricardo** — *Desenvolvedor*
-- **Thiago Vinicius** — *Desenvolvedor*
-- **Victor Gouveia** — *Desenvolvedor*
+- **Arthur Belo** — *Desenvolvedor Back-end*
+- **Bruno Lourenço** — *Scrum Master*
+- **Jean Ricardo** — *Desenvolvedor Front-end*
+- **Thiago Vinicius** — *Banco de Dados*
+- **Victor Gouveia** — *Product Owner*
 
 ---
 
